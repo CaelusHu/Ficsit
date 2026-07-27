@@ -191,17 +191,20 @@ class Message:
     tool_calls: list[ToolCall] | None = None
     tool_call_id: str | None = None
 
+
 @dataclass
 class ToolCall:
     id: str
     name: str
     arguments: dict
 
+
 @dataclass
 class Action:
     tool_name: str
     arguments: dict
     raw: str
+
 
 @dataclass
 class GuardResult:
@@ -210,6 +213,7 @@ class GuardResult:
     reason: str | None
     modified_action: Action | None = None
 
+
 @dataclass
 class ValidationResult:
     passed: bool
@@ -217,11 +221,13 @@ class ValidationResult:
     message: str
     details: dict
 
+
 @dataclass
 class ClassifierResult:
     failure_type: str
     confidence: float
     suggestion: str | None
+
 
 @dataclass
 class MemorySummary:
@@ -233,6 +239,7 @@ class MemorySummary:
     completed_tasks: list[str]
     pending_tasks: list[str]
     conventions: list[str]
+
 
 @dataclass
 class ChatResult:
