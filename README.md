@@ -1,6 +1,7 @@
 # Ficsit
 
-A coding agent harness with feedback loop. "Fix it, just sit there."
+A lightweight coding agent harness with tool execution and validation loops.
+"Fix it, just sit there."
 
 ## Installation
 

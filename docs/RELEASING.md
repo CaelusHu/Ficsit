@@ -3,8 +3,8 @@
 ## Prerequisites
 
 - Confirm that the Apache License 2.0 remains the intended license for the release.
-- Configure the repository remote, then add project URLs and author information to
-  `pyproject.toml`.
+- Confirm that the author, contact email, and project URLs in `pyproject.toml` are
+  still current.
 - Create `pypi` and `testpypi` GitHub environments. Require manual approval for the
   `pypi` environment.
 - Register `.github/workflows/publish.yml` as a Trusted Publisher on PyPI and

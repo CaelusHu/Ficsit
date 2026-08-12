@@ -5,8 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ficsit"
 dynamic = ["version"]
-description = "A coding agent harness with feedback loop"
+description = "A lightweight coding agent harness with tool execution and validation loops."
 readme = "README.md"
+authors = [
+    {name = "Yibo Hu", email = "yibohu@smail.nju.edu.cn"},
+]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
@@ -28,6 +31,11 @@ dependencies = [
     "openai>=1.0.0",
     "python-dotenv>=1.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/CaelusHu/Ficsit"
+Repository = "https://github.com/CaelusHu/Ficsit.git"
+Issues = "https://github.com/CaelusHu/Ficsit/issues"
 
 [project.scripts]
 ficsit = "ficsit.cli:main"
