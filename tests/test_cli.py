@@ -1,4 +1,6 @@
 import sys
+from collections.abc import Callable
+from typing import get_type_hints
 
 import pytest
 
@@ -13,6 +15,17 @@ def test_cli_imports():
     from ficsit import cli
 
     assert hasattr(cli, "main")
+
+
+def test_callback_type_hints_are_runtime_resolvable():
+    from ficsit.controller import Controller
+    from ficsit.states.execute import ExecuteState
+
+    expected = Callable[[str], bool] | None
+
+    assert get_type_hints(build_controller)["user_confirm"] == expected
+    assert get_type_hints(Controller.__init__)["user_confirm"] == expected
+    assert get_type_hints(ExecuteState.__init__)["user_confirm"] == expected
 
 
 def test_version_flag_does_not_require_configuration(monkeypatch, capsys):

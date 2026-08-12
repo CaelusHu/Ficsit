@@ -89,8 +89,8 @@ class REPL:
         if event in self._shown_llm_statuses:
             return
         labels = {
-            #"connecting": "  Connecting...",
-            #"thinking": "  Thinking...",
+            "connecting": "  Connecting...",
+            "thinking": "  Thinking...",
         }
         if label := labels.get(event):
             self._shown_llm_statuses.add(event)

@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 
 from ficsit.context_builder import ContextBuilder
 from ficsit.guardian import Guardian
@@ -15,7 +16,7 @@ class ExecuteState(State):
         llm: LLMClient,
         registry: ToolRegistry,
         guardian: Guardian,
-        user_confirm: callable | None = None,
+        user_confirm: Callable[[str], bool] | None = None,
         context_builder: ContextBuilder | None = None,
     ):
         self.llm = llm

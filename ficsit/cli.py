@@ -2,6 +2,7 @@ import argparse
 import getpass
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from dotenv import load_dotenv, set_key
@@ -89,7 +90,9 @@ def test_connection(config_dir: Path) -> bool:
 
 
 def build_controller(
-    config: Config, api_key: str, user_confirm: callable | None = None
+    config: Config,
+    api_key: str,
+    user_confirm: Callable[[str], bool] | None = None,
 ) -> Controller:
     workspace_root = Path.cwd().resolve()
     llm = OpenAIClient(

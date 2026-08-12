@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import ClassVar
 
 from ficsit.classifier import FailureClassifier
@@ -75,7 +76,7 @@ class Controller:
         classifier: FailureClassifier | None = None,
         max_retries: int = 3,
         verbose: bool = False,
-        user_confirm: callable | None = None,
+        user_confirm: Callable[[str], bool] | None = None,
         context_builder: ContextBuilder | None = None,
     ):
         self.llm = llm
