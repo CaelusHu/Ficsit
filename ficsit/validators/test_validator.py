@@ -1,5 +1,5 @@
-from ficsit.validators.base import Validator
 from ficsit.models import ValidationResult
+from ficsit.validators.base import Validator
 
 
 class TestValidator(Validator):

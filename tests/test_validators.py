@@ -2,7 +2,6 @@ import inspect
 
 from ficsit.validators.base import Validator
 from ficsit.validators.test_validator import TestValidator
-from ficsit.models import ValidationResult
 
 
 def test_validator_is_abstract():

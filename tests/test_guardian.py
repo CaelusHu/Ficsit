@@ -1,4 +1,4 @@
-from ficsit.guardian import Guardian, GuardRule
+from ficsit.guardian import Guardian
 from ficsit.models import Action
 
 
@@ -46,6 +46,22 @@ def test_allow_normal_file_write():
         Action("write_file", {"path": "src/main.py", "content": "print('hello')"}, raw="")
     )
     assert result.intercepted == False
+
+
+def test_project_root_resolves_relative_paths_from_workspace(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    elsewhere = tmp_path / "elsewhere"
+    workspace.mkdir()
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    guardian = Guardian(project_root=str(workspace))
+
+    inside = guardian.check(Action("read_file", {"path": "src/app.py"}, raw=""))
+    outside = guardian.check(Action("read_file", {"path": "../secret"}, raw=""))
+
+    assert inside.intercepted is False
+    assert outside.intercepted is True
+    assert outside.intercept == "deny"
 
 
 def test_drop_table():

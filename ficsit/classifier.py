@@ -1,4 +1,4 @@
-from ficsit.models import ValidationResult, ClassifierResult
+from ficsit.models import ClassifierResult, ValidationResult
 
 
 class FailureClassifier:

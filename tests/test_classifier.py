@@ -1,5 +1,5 @@
 from ficsit.classifier import FailureClassifier
-from ficsit.models import ValidationResult, ClassifierResult
+from ficsit.models import ValidationResult
 
 
 def test_classify_test_fail():

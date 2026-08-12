@@ -10,8 +10,28 @@ class ToolRegistry:
 
     def execute(self, name: str, args: dict) -> dict:
         if name not in self._tools:
-            raise ValueError(f"Unknown tool: {name}")
-        return self._tools[name].execute(args)
+            return {
+                "success": False,
+                "error": "Requested tool is not available.",
+                "error_type": "unknown_tool",
+            }
+
+        try:
+            result = self._tools[name].execute(args)
+        except Exception as exc:  # noqa: BLE001 - preserve the agent loop on tool failure.
+            return {
+                "success": False,
+                "error": "Tool execution failed unexpectedly.",
+                "error_type": type(exc).__name__,
+            }
+
+        if not isinstance(result, dict):
+            return {
+                "success": False,
+                "error": "Tool returned an invalid result.",
+                "error_type": "invalid_tool_result",
+            }
+        return result
 
     def list_tools(self) -> list[dict]:
         return [

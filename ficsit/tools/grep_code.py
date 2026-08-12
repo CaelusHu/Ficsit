@@ -1,15 +1,14 @@
-from pathlib import Path
-from ficsit.tools.base import Tool
+from ficsit.tools.workspace import WorkspacePathError, WorkspaceTool
 
 
-class GrepCodeTool(Tool):
+class GrepCodeTool(WorkspaceTool):
     @property
     def name(self) -> str:
         return "grep_code"
 
     @property
     def description(self) -> str:
-        return "Search for a pattern in file contents"
+        return "Search file contents inside the active workspace"
 
     @property
     def parameters(self) -> dict:
@@ -18,22 +17,39 @@ class GrepCodeTool(Tool):
             "properties": {
                 "pattern": {"type": "string", "description": "Regex pattern to search"},
                 "include": {"type": "string", "description": "File glob pattern to include"},
-                "path": {"type": "string", "description": "Root directory to search"},
+                "path": {
+                    "type": "string",
+                    "description": "Search root relative to the active workspace",
+                },
             },
             "required": ["pattern"],
         }
 
     def execute(self, args: dict) -> dict:
-        root = Path(args.get("path", "."))
         pattern = args["pattern"]
         include = args.get("include", "**/*")
+        try:
+            root = self.resolve_path(args.get("path", "."))
+            self.validate_glob(include)
+        except WorkspacePathError as error:
+            return self.path_error(error)
+        if not root.exists():
+            return {"success": False, "error": f"Path not found: {root}"}
+        if not root.is_dir():
+            return {"success": False, "error": f"Not a directory: {root}"}
+
         matches = []
         for p in root.glob(include):
+            try:
+                p = self.resolve_path(p)
+            except WorkspacePathError:
+                continue
             if p.is_file():
                 try:
                     for i, line in enumerate(p.read_text().splitlines(), 1):
                         if pattern in line:
-                            matches.append(f"{p}:{i}: {line.strip()}")
-                except (UnicodeDecodeError, Exception):
+                            relative = p.relative_to(self.workspace_root)
+                            matches.append(f"{relative}:{i}: {line.strip()}")
+                except (OSError, UnicodeDecodeError):
                     continue
         return {"success": True, "data": matches[:200]}

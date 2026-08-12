@@ -1,4 +1,3 @@
-import sys
 from ficsit.controller import Controller
 
 
@@ -6,6 +5,7 @@ class REPL:
     def __init__(self, controller: Controller, verbose: bool = False):
         self.controller = controller
         self.verbose = verbose
+        self.context: dict | None = None
 
     def _confirm(self, msg: str) -> bool:
         """Ask user for confirmation. Returns True if approved."""
@@ -35,8 +35,47 @@ class REPL:
         print("  /memory  - Show memory summaries")
         print("  /exit    - Exit and save session")
 
+    def show_status(self) -> None:
+        result = self.controller.run("/status", self.context)
+        self.context = result
+        messages = result.get("messages", [])
+        if messages and messages[-1].get("role") == "assistant":
+            print(f"Ficsit: {messages[-1]['content']}")
+
     def handle_input(self, user_input: str) -> dict:
-        result = self.controller.run(user_input)
+        print("  [...] Working...", flush=True)
+        self._shown_llm_statuses: set[str] = set()
+        self.controller.llm.set_status_callback(self._show_llm_status)
+        is_status_request = self.controller.states["route"].is_status_request(
+            user_input
+        )
+        try:
+            result = self.controller.run(user_input, self.context)
+        except Exception as e:  # noqa: BLE001 - REPL should report errors without exiting.
+            print(f"  [✗] Error: {e}")
+            self.context = None
+            return {
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "content": "Request failed. Check the error above and try again.",
+                    }
+                ]
+            }
+        finally:
+            self.controller.llm.set_status_callback(None)
+        self.context = result
+        if (error := result.get("last_llm_error")) and not is_status_request:
+            result["messages"].append(
+                {
+                    "role": "assistant",
+                    "content": (
+                        f"{error.user_message} The task context was retained; retry "
+                        "when the service is available."
+                    ),
+                }
+            )
+            return result
         if result.get("all_validations_passed"):
             print("  [✓] All validations passed")
         elif result.get("max_retries_exhausted"):
@@ -46,8 +85,19 @@ class REPL:
                 print(f"  [!] Guardian: {evt['action']} blocked ({evt['intercept']})")
         return result
 
+    def _show_llm_status(self, event: str) -> None:
+        if event in self._shown_llm_statuses:
+            return
+        labels = {
+            #"connecting": "  Connecting...",
+            #"thinking": "  Thinking...",
+        }
+        if label := labels.get(event):
+            self._shown_llm_statuses.add(event)
+            print(label, flush=True)
+
     def run(self):
-        print("╭─ Ficsit v0.1.0 ─╮")
+        print("╭─  Ficsit v0.1.0   ─╮")
         print("│                    │")
         print("│  Type /help for    │")
         print("│  commands          │")
@@ -72,7 +122,7 @@ class REPL:
                 self.show_help()
                 continue
             elif cmd_result == "show_status":
-                print("  Status: running")
+                self.show_status()
                 continue
             elif cmd_result == "unknown":
                 print(f"  Unknown command: {user_input}")

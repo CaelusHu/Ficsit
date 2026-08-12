@@ -8,19 +8,23 @@ Three deterministic scenarios with mock LLM:
 
 import tempfile
 from pathlib import Path
-from ficsit.guardian import Guardian
-from ficsit.models import Action, ValidationResult, MemorySummary, ChatResult
+
 from ficsit.classifier import FailureClassifier
-from ficsit.memory import MemoryManager
 from ficsit.controller import Controller
+from ficsit.guardian import Guardian
 from ficsit.llm.mock_client import MockLLMClient
+from ficsit.memory import MemoryManager
+from ficsit.models import Action, ChatResult, MemorySummary, ToolCall, ValidationResult
+from ficsit.tools.base import Tool
 from ficsit.tools.registry import ToolRegistry
 from ficsit.validators.base import Validator
 
 
 def test_demo_guardian_intercepts_dangerous_action():
     guardian = Guardian()
-    action = Action(tool_name="run_shell", arguments={"command": "rm -rf ./node_modules"}, raw="")
+    action = Action(
+        tool_name="run_shell", arguments={"command": "rm -rf ./node_modules"}, raw=""
+    )
     result = guardian.check(action)
     assert result.intercepted == True
     assert result.intercept == "ask"
@@ -38,35 +42,72 @@ class MockFailingValidator(Validator):
         self.call_count += 1
         if self.call_count == 1:
             return ValidationResult(
-                passed=False, validator_name="mock",
-                message="AssertionError: expected 2, got 1", details={},
+                passed=False,
+                validator_name="mock",
+                message="AssertionError: expected 2, got 1",
+                details={},
             )
         return ValidationResult(
-            passed=True, validator_name="mock", message="All passed", details={},
+            passed=True,
+            validator_name="mock",
+            message="All passed",
+            details={},
         )
 
     def parse_output(self, output: str, exit_code: int) -> ValidationResult:
         return ValidationResult(
-            passed=True, validator_name="mock", message="ok", details={},
+            passed=True,
+            validator_name="mock",
+            message="ok",
+            details={},
         )
 
 
+class MockRunTestTool(Tool):
+    @property
+    def name(self) -> str:
+        return "run_test"
+
+    @property
+    def description(self) -> str:
+        return "Fake pytest runner"
+
+    @property
+    def parameters(self) -> dict:
+        return {"type": "object", "properties": {}}
+
+    def execute(self, args: dict) -> dict:
+        return {"success": True, "data": {"stdout": "failed", "exit_code": 1}}
+
+
 def test_demo_feedback_loop_correction():
-    client = MockLLMClient([
-        ChatResult(content="UNDERSTOOD: Write a function."),
-        ChatResult(content="Plan: write code."),
-        ChatResult(content="Here's the code."),
-        ChatResult(content="Fixed the bug."),
-    ])
+    client = MockLLMClient(
+        [
+            ChatResult(content="UNDERSTOOD: Write a function."),
+            ChatResult(content="Plan: write code."),
+            ChatResult(
+                content=None,
+                tool_calls=[ToolCall(id="call_1", name="run_test", arguments={})],
+            ),
+            ChatResult(content="Fixed the bug."),
+            ChatResult(content="Done after feedback."),
+            ChatResult(content="Implemented the requested function and verified it."),
+        ]
+    )
     registry = ToolRegistry()
+    registry.register(MockRunTestTool())
     guardian = Guardian()
     validator = MockFailingValidator()
     classifier = FailureClassifier()
 
     controller = Controller(
-        llm=client, registry=registry, guardian=guardian,
-        validators=[validator], classifier=classifier,
-        verbose=False, max_retries=3,
+        llm=client,
+        registry=registry,
+        guardian=guardian,
+        validators=[validator],
+        classifier=classifier,
+        verbose=False,
+        max_retries=3,
     )
     result = controller.run("write a function")
     assert result is not None

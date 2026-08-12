@@ -1,5 +1,6 @@
-from pathlib import Path
 from dataclasses import dataclass
+from pathlib import Path
+
 from ficsit.models import Action, GuardResult
 
 
@@ -16,7 +17,13 @@ class GuardRule:
         if action.tool_name == "write_file":
             path = action.arguments.get("path", "")
             content = action.arguments.get("content", "")
-            return self.pattern.lower() in path.lower() or self.pattern.lower() in content.lower()
+            return (
+                self.pattern.lower() in path.lower()
+                or self.pattern.lower() in content.lower()
+            )
+        if action.tool_name == "delete_file":
+            path = action.arguments.get("path", "")
+            return self.pattern.lower() in path.lower()
         if action.tool_name in ("read_file", "read_lines"):
             path = action.arguments.get("path", "")
             return self.pattern.lower() in path.lower()
@@ -46,14 +53,21 @@ DANGER_RULES = [
 
 
 class Guardian:
-    def __init__(self, rules: list[GuardRule] | None = None, project_root: str | None = None):
-        self.rules = rules or DANGER_RULES
+    def __init__(
+        self, rules: list[GuardRule] | None = None, project_root: str | None = None
+    ):
+        self.rules = DANGER_RULES if rules is None else rules
         self.project_root = Path(project_root).resolve() if project_root else None
 
     def _check_path_boundary(self, path: str) -> bool:
         if self.project_root is None:
             return True
-        resolved = Path(path).resolve()
+        raw_path = Path(path)
+        resolved = (
+            raw_path.resolve()
+            if raw_path.is_absolute()
+            else (self.project_root / raw_path).resolve()
+        )
         try:
             resolved.relative_to(self.project_root)
             return True
@@ -61,12 +75,20 @@ class Guardian:
             return False
 
     def check(self, action: Action) -> GuardResult:
-        if action.tool_name in ("read_file", "write_file", "read_lines", "list_dir",
-                                 "search_files", "grep_code"):
+        if action.tool_name in (
+            "read_file",
+            "write_file",
+            "delete_file",
+            "read_lines",
+            "list_dir",
+            "search_files",
+            "grep_code",
+        ):
             path = action.arguments.get("path", ".")
             if not self._check_path_boundary(path):
                 return GuardResult(
-                    intercepted=True, intercept="deny",
+                    intercepted=True,
+                    intercept="deny",
                     reason=f"Path escapes project root: {path}",
                 )
 

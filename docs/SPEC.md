@@ -90,6 +90,7 @@ Ficsit 是一个自实现的 Coding Agent Harness，它的核心命题是：**�
 |------|------|------|
 | `read_file` | `path`, `offset?`, `limit?` | 文件内容 |
 | `write_file` | `path`, `content`, `mode?` | 写入结果 |
+| `delete_file` | `path` | 删除 workspace 内的单个文件 |
 | `run_shell` | `command`, `timeout?` | stdout, stderr, exit_code |
 | `run_test` | `path?`, `args?` | 测试结果 |
 | `list_dir` | `path` | 文件列表 |
@@ -97,7 +98,9 @@ Ficsit 是一个自实现的 Coding Agent Harness，它的核心命题是：**�
 | `grep_code` | `pattern`, `include?`, `path?` | 匹配行列表 |
 | `read_lines` | `path`, `start`, `end` | 指定行内容 |
 
-**错误处理：** 文件不存在 → 返回明确错误信息，不抛异常；shell 命令超时 → 终止进程并返回部分输出；路径越界（超出 `project_root`）→ 拒绝执行。
+Ficsit 启动时将当前工作目录解析并固定为本次进程的 workspace root。所有文件路径都相对于该目录解析，也允许使用 workspace 内的绝对路径；任何 `..`、绝对路径或符号链接解析后落到 workspace 外的操作都会被拒绝。`write_file` 直接写入 workspace，不再隐式添加 `CODE/` 前缀。`run_shell` 和 `run_test` 的工作目录同样固定为 workspace。
+
+**错误处理：** 文件不存在 → 返回明确错误信息，不抛异常；shell 命令超时 → 终止进程并返回错误；路径越界（超出启动目录）→ 工具和 Guardian 双重拒绝。
 
 ## 4. 非功能性需求
 
@@ -116,6 +119,8 @@ Ficsit 是一个自实现的 Coding Agent Harness，它的核心命题是：**�
 | shell history 泄露 | 用户手动 `export KEY=xxx` 会进入 history | 不使用命令行参数传递 key；文档警告 |
 | git 提交泄露 | 代码中硬编码或误提交 `.env` | Guardian 规则拦截 `API_KEY`、`sk-` 等模式写入代码 |
 | 工具越权 | 工具执行超出项目目录的操作 | Guardian 路径边界检查，`os.path.abspath` 解析后判断 |
+
+这里的 workspace 边界是 harness 文件工具的权限边界，不是操作系统进程沙箱。`run_shell` 启动的子进程以 workspace 为 `cwd`，但当前版本尚不能从操作系统层面阻止该进程主动访问 workspace 外的文件；真实执行不受信任代码前仍需容器或系统沙箱。
 
 ### 4.3 可用性
 
@@ -165,14 +170,56 @@ Ficsit 是一个自实现的 Coding Agent Harness，它的核心命题是：**�
 ### 5.2 数据流
 
 ```
-用户输入 → Controller → ClarifyState → PlanState
+用户输入 → Controller → 确定性路由 → 必要时 LLM fallback
+  → ChatState / ReadState / ClarifyState → PlanState
   → ExecuteState → Guardian(检查) → ToolRegistry(执行)
   → VerifyState(Validators → Classifier)
   → 判断: 修正? → 回到 ExecuteState
   → 完成? → ReportState → 输出给用户 → 等待下一条输入
 ```
 
-### 5.3 外部依赖
+### 5.3 混合意图路由
+
+RouteState 使用“确定性规则 + LLM fallback”：
+
+- `/status` 和明确的进度询问直接进入 StatusState，不调用 LLM。
+- 带有明确请求结构的创建、修改、删除和测试命令直接进入 coding。
+- 明确要求检查实际文件或目录的请求直接进入 read。
+- 没有操作信号的普通消息直接进入 chat。
+- 包含操作词但无法由高置信度规则确定主意图时，调用 LLM 返回仅供内部使用的 `intent`、`requires_tools` 和 `confidence` JSON；该 JSON 不写入对话历史。
+- fallback 置信度低于 `0.75`、JSON 无效、intent 不受支持或工具需求与 intent 冲突时，一律回落到 chat，避免误触发文件操作。
+
+例如，“请清理当前项目”由规则直接进入 coding；“清理项目后你还能正常对话吗？”包含操作词但操作只是背景，因此由 fallback 判为 chat。一次用户任务即使因 fallback 增加模型调用，REPL 仍只显示一组 `Connecting...` 和 `Thinking...`。
+
+### 5.4 模型上下文构建
+
+每次调用 LLM 前，`ContextBuilder` 统一组装模型可见上下文：
+
+- 不可由 task context 或配置覆盖的 `vendor_system_prompt()` 产品级骨架
+- 当前状态的行为规则，以及工具使用和结果确认规则
+- 当前 intent、已确认需求、活动计划、最近验证反馈和重试状态
+- 保持顺序的对话历史与 assistant tool call / tool result 对
+- 当前状态新增的用户请求或执行指令
+
+OpenAI 兼容客户端使用流式响应：每轮用户任务的首次请求发起时 REPL 显示一次 `Connecting...`，收到首个响应事件后显示一次 `Thinking...`，即使内部状态机需要多次模型调用也不重复提示。连接、超时、服务端和请求错误会转换为不同的 LLM 错误类型；可恢复错误会保留当前任务上下文，等待用户重试。
+
+当当前模型请求不携带工具定义时，ContextBuilder 会把历史 tool call/result 转成普通文本记录，避免向严格的 OpenAI 兼容中转发送孤立的工具协议消息；ExecuteState 携带完整工具定义时仍保留原生协议，以支持同一执行循环中的工具结果回填。
+
+ReadState 支持多轮只读工具调用，例如先 `list_dir`，再逐个 `read_file`，最后基于所有工具结果回答。默认最多执行 20 次只读工具调用；模型首次只口头描述而未调用工具时，会收到一次内部工具提醒。
+
+终端展示使用的 `[chat]`、`[read]`、`[coding]` 标签只加在每轮最终交给用户的 assistant 回复上，且不会回填给模型。当前版本保留完整历史，尚未实现摘要或裁剪策略。
+
+Controller 将每个非澄清续答视为新任务：保留 `messages` 对话记录，但重置计划、验证、工具执行、Guardian 结果与重试等 task-scoped 状态。只有 `awaiting_clarification` 为真时，用户输入才会继续同一个任务。
+
+`/status` 与自然语言进度查询进入确定性的 `StatusState`，不会调用 LLM，也不会触发新任务重置。它直接读取最近任务的请求、意图、生命周期、工具、写入文件和测试结果；REPL 在任务完成后保留这些字段，直到下一条普通任务开始。
+
+每次 `Controller.run()` 还会写入显式判停信息：`turn_status` 表示本轮是已回答、等待用户、完成、阻止、失败还是超限；`task_status` 表示 task 是进行中、等待用户、完成、阻止或失败；`stop_reason` 给出终止原因。澄清问题只暂停本轮，task 仍等待用户；验证成功、Guardian 拒绝、验证失败和调用上限才结束 task。
+
+成功的 `write_file` 后，ExecuteState 会要求 agent 使用 `run_shell` 对生成的程序执行一次有代表性的简单测试。`run_shell` 与 `run_test` 的 stdout 和 exit code 都会作为测试产物进入 VerifyState。所有成功的 coding task 都会经过 `SummarizeState` 再调用一次 LLM，生成最终的完成摘要；摘要必须如实说明测试是否运行及其结果。若模型在一次提醒后仍未测试，才允许简单写入任务以 `unvalidated_completion` 完成。
+
+如果 coding 的 Execute 阶段尚未调用任何工具却只返回文字，循环会追加一次内部工具提醒并重试；再次没有工具调用才会进入原有的未完成判定，避免无穷重试。
+
+### 5.5 外部依赖
 
 | 依赖 | 用途 | 是否必需 |
 |------|------|---------|
@@ -285,7 +332,7 @@ class ChatResult:
 | 治理护栏 | 危险命令被拦截并询问用户确认；安全命令正常执行 |
 | 凭据管理 | 首次运行引导录入 API Key（隐藏输入），`.env` 自动加入 `.gitignore`，`show key` 不暴露明文 |
 | 记忆 | 退出后生成会话摘要；再次启动同一项目时加载摘要并注入 system prompt |
-| 工具集 | 8 个标准工具均可注册、执行、返回结果 |
+| 工具集 | 9 个标准工具均可注册、执行、返回结果，并限制文件路径在启动 workspace 内 |
 | 测试 | `pytest tests/ -v` 一键运行，所有 mock LLM 测试不依赖网络和真实 LLM |
 
 ## 10. 风险与未决问题
@@ -295,6 +342,7 @@ class ChatResult:
 | LLM 输出格式不稳定 | 解析 tool_calls 失败 | 重试解析逻辑，fallback 要求 LLM 重新输出 |
 | .env 明文存储 | 凭据泄露 | 文档说明风险，自动 `.gitignore`，Guardian 拦截硬编码 |
 | 工具执行超时 | 用户长时间等待 | 默认 timeout 30s，可配置 |
+| shell 不是 OS 沙箱 | 子进程仍可能主动访问 workspace 外资源 | 固定 cwd；生产环境使用容器或系统沙箱 |
 | 会话摘要生成失败 | 记忆丢失 | 静默失败，不阻塞退出 |
 | 状态机死循环 | 无限消耗 token | 重试计数器上限 + 全局最大轮次 20 轮 |
 | Python 版本兼容 | 用户 Python 过低 | `requires-python = ">=3.11"`，CI 多版本测试 |
@@ -322,7 +370,7 @@ class ChatResult:
 
 ### 11.4 所需工具
 
-标准集 8 个工具（read_file, write_file, run_shell, run_test, list_dir, search_files, grep_code, read_lines），满足 coding 场景的基本操作需求。
+标准集 9 个工具（read_file, write_file, delete_file, run_shell, run_test, list_dir, search_files, grep_code, read_lines），满足 coding 场景的基本操作需求。
 
 ### 11.5 记忆需求
 

@@ -1,5 +1,6 @@
 import tempfile
 from pathlib import Path
+
 from ficsit.memory import MemoryManager
 from ficsit.models import MemorySummary
 

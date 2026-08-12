@@ -22,10 +22,20 @@ class RunTestTool(RunShellTool):
         }
 
     def execute(self, args: dict) -> dict:
-        cmd = "pytest"
+        command = ["pytest"]
         if args.get("path"):
-            cmd += f" {args['path']}"
+            try:
+                command.append(self.resolve_command_path(args["path"]))
+            except ValueError as error:
+                return self.path_error(error)
         if args.get("args"):
-            cmd += f" {args['args']}"
-        cmd += " -v"
-        return super().execute({"command": cmd, "timeout": 60})
+            try:
+                command.extend(self.split_arguments(args["args"]))
+            except ValueError:
+                return {
+                    "success": False,
+                    "error": "Test arguments contain invalid shell quoting.",
+                    "error_type": "invalid_arguments",
+                }
+        command.append("-v")
+        return self._run(command, timeout=60, shell=False)
