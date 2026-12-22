@@ -1,4 +1,3 @@
-import os
 import re
 import sys
 
@@ -41,7 +40,8 @@ def test_terminal_prompt_and_no_color(monkeypatch, capsys):
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setenv("NO_COLOR", "1")
     monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.setattr("shutil.get_terminal_size", lambda: os.terminal_size((80, 24)))
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("LINES", "24")
     assert show_welcome("model") == "  ❯ "
     output = capsys.readouterr().out
     assert "▄█▄" in output
