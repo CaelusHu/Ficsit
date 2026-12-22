@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 
+import pytest
+
 from ficsit.llm.client import LLMClient
+from ficsit.llm.errors import LLMRequestError
 from ficsit.llm.mock_client import MockLLMClient
 from ficsit.llm.openai_client import OpenAIClient
 from ficsit.models import ChatResult, ToolCall
@@ -81,6 +84,7 @@ def test_openai_client_collects_streamed_tool_calls():
                     SimpleNamespace(
                         delta=SimpleNamespace(
                             content=None,
+                            reasoning_content="part1",
                             tool_calls=[
                                 SimpleNamespace(
                                     index=0,
@@ -99,6 +103,7 @@ def test_openai_client_collects_streamed_tool_calls():
                     SimpleNamespace(
                         delta=SimpleNamespace(
                             content=None,
+                            reasoning_content="part2",
                             tool_calls=[
                                 SimpleNamespace(
                                     index=0,
@@ -120,6 +125,21 @@ def test_openai_client_collects_streamed_tool_calls():
     result = client._collect_stream(chunks)
 
     assert result.content is None
+    assert (
+        result.assistant_message(include_tools=True)["reasoning_content"]
+        == "part1part2"
+    )
     assert result.tool_calls == [
         ToolCall(id="call_1", name="write_file", arguments='{"path":"hello.py"}')
     ]
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter"])
+def test_truncated_stream_is_rejected_before_dispatch(reason):
+    client = OpenAIClient.__new__(OpenAIClient)
+    client._status_callback = None
+    choice = SimpleNamespace(
+        delta=SimpleNamespace(content="partial", tool_calls=[]), finish_reason=reason
+    )
+    with pytest.raises(LLMRequestError):
+        client._collect_stream([SimpleNamespace(choices=[choice])])

@@ -18,6 +18,7 @@ def test_save_and_load():
         assert loaded is not None
         assert loaded.session_id == "001"
         assert loaded.summary == "did work"
+        assert loaded.decisions == ["use pytest"]
 
 
 def test_load_latest_by_project():

@@ -1,9 +1,11 @@
+from ficsit.classifier import FailureClassifier
 from ficsit.controller import Controller
 from ficsit.guardian import Guardian
 from ficsit.llm.mock_client import MockLLMClient
-from ficsit.models import ChatResult, ToolCall
+from ficsit.models import ChatResult, ToolCall, ValidationResult
 from ficsit.tools.base import Tool
 from ficsit.tools.registry import ToolRegistry
+from ficsit.validators.base import Validator
 from ficsit.validators.lint_validator import LintValidator
 from ficsit.validators.test_validator import TestValidator
 
@@ -60,6 +62,56 @@ class FakeDeleteFileTool(Tool):
 
     def execute(self, args: dict) -> dict:
         return {"success": True, "data": f"Deleted {args['path']}"}
+
+
+class MockFailingValidator(Validator):
+    def __init__(self):
+        self.call_count = 0
+
+    @property
+    def name(self) -> str:
+        return "mock"
+
+    def validate(self, artifact: dict) -> ValidationResult:
+        self.call_count += 1
+        if self.call_count == 1:
+            return ValidationResult(
+                passed=False,
+                validator_name="mock",
+                message="AssertionError: expected 2, got 1",
+                details={},
+            )
+        return ValidationResult(
+            passed=True,
+            validator_name="mock",
+            message="All passed",
+            details={},
+        )
+
+    def parse_output(self, output: str, exit_code: int) -> ValidationResult:
+        return ValidationResult(
+            passed=True,
+            validator_name="mock",
+            message="ok",
+            details={},
+        )
+
+
+class MockRunTestTool(Tool):
+    @property
+    def name(self) -> str:
+        return "run_test"
+
+    @property
+    def description(self) -> str:
+        return "Fake pytest runner"
+
+    @property
+    def parameters(self) -> dict:
+        return {"type": "object", "properties": {}}
+
+    def execute(self, args: dict) -> dict:
+        return {"success": True, "data": {"stdout": "failed", "exit_code": 1}}
 
 
 def test_controller_chat_flow():
@@ -172,6 +224,40 @@ def test_controller_with_retry_count():
     result = controller.run("create a function")
     assert result is not None
     assert result.get("retry_count", 0) >= 0
+
+
+def test_controller_feedback_loop_correction():
+    client = MockLLMClient(
+        [
+            ChatResult(content="UNDERSTOOD: Write a function."),
+            ChatResult(content="Plan: write code."),
+            ChatResult(
+                content=None,
+                tool_calls=[ToolCall(id="call_1", name="run_test", arguments={})],
+            ),
+            ChatResult(content="Fixed the bug."),
+            ChatResult(content="Done after feedback."),
+            ChatResult(content="Implemented the requested function and verified it."),
+        ]
+    )
+    registry = ToolRegistry()
+    registry.register(MockRunTestTool())
+    guardian = Guardian()
+    validator = MockFailingValidator()
+    classifier = FailureClassifier()
+
+    controller = Controller(
+        llm=client,
+        registry=registry,
+        guardian=guardian,
+        validators=[validator],
+        classifier=classifier,
+        verbose=False,
+        max_retries=3,
+    )
+    result = controller.run("write a function")
+    assert result is not None
+    assert validator.call_count >= 1
 
 
 def test_controller_tags_response():

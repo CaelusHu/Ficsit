@@ -13,7 +13,7 @@ from ficsit.states.execute import ExecuteState
 from ficsit.states.plan import PlanState
 from ficsit.states.read import ReadState
 from ficsit.states.report import ReportState
-from ficsit.states.route import RouteState
+from ficsit.states.route import RouteState, split_mode
 from ficsit.states.status import StatusState
 from ficsit.states.summarize import SummarizeState
 from ficsit.states.verify import VerifyState
@@ -25,6 +25,8 @@ class Controller:
     TASK_STATE_KEYS: ClassVar[frozenset[str]] = frozenset(
         {
             "intent",
+            "requested_mode",
+            "route_reply",
             "route_source",
             "route_confidence",
             "route_requires_tools",
@@ -36,6 +38,7 @@ class Controller:
             "feedback",
             "tool_executed",
             "execution_tool_reminder_sent",
+            "tool_markup_retry_sent",
             "simple_test_reminder_sent",
             "executed_tools",
             "successful_tools",
@@ -108,26 +111,31 @@ class Controller:
             context = {"messages": []}
 
         route_state = self.states["route"]
-        is_status_request = route_state.is_status_request(user_input)
-        resumes_clarification = context.get("awaiting_clarification") and not (
-            route_state.is_coding_request(user_input) or is_status_request
-        )
+        mode, user_input = split_mode(user_input)
+        if mode and not user_input:
+            raise ValueError("Add a request after the mode command.")
+        is_status_request = not mode and route_state.is_status_request(user_input)
         response_intent = None
         if is_status_request:
             context["user_input"] = user_input
             response_intent = "status"
-        elif resumes_clarification:
+            current_state = "status"
+        elif (
+            context.get("awaiting_clarification")
+            and not mode
+            and not route_state.direct_intent(user_input)
+            and not route_state.READ_ONLY_LIMIT.search(user_input)
+        ):
             context["user_input"] = user_input
+            context.pop("last_llm_error", None)
+            current_state = "clarify"
         else:
             self._begin_task(context, user_input)
+            if mode:
+                context["requested_mode"] = mode
+            current_state = "route"
 
         msg_count_before = len(context["messages"])
-        if is_status_request:
-            current_state = "status"
-        else:
-            current_state = (
-                "clarify" if context.get("awaiting_clarification") else "route"
-            )
         max_loop = context.get("max_loop", 20)
         loop_count = 0
 
@@ -142,6 +150,8 @@ class Controller:
                 continue
             try:
                 current_state = state.run(context)
+                if self.verbose and state is route_state:
+                    print(f"  [Route] {context['intent']} ({context['route_source']})")
             except LLMError as error:
                 context["last_llm_error"] = error
                 context["loop_count"] = loop_count

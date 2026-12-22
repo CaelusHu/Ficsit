@@ -15,7 +15,7 @@ class GrepCodeTool(WorkspaceTool):
         return {
             "type": "object",
             "properties": {
-                "pattern": {"type": "string", "description": "Regex pattern to search"},
+                "pattern": {"type": "string", "description": "Literal text to search"},
                 "include": {"type": "string", "description": "File glob pattern to include"},
                 "path": {
                     "type": "string",
@@ -39,17 +39,17 @@ class GrepCodeTool(WorkspaceTool):
             return {"success": False, "error": f"Not a directory: {root}"}
 
         matches = []
-        for p in root.glob(include):
-            try:
-                p = self.resolve_path(p)
-            except WorkspacePathError:
+        for path in self.search_paths(root, include):
+            if not self.can_read_content(path) or not path.is_file():
                 continue
-            if p.is_file():
-                try:
-                    for i, line in enumerate(p.read_text().splitlines(), 1):
+            relative = path.relative_to(self.workspace_root)
+            try:
+                with path.open() as source:
+                    for i, line in enumerate(source, 1):
                         if pattern in line:
-                            relative = p.relative_to(self.workspace_root)
                             matches.append(f"{relative}:{i}: {line.strip()}")
-                except (OSError, UnicodeDecodeError):
-                    continue
-        return {"success": True, "data": matches[:200]}
+                            if len(matches) == 200:
+                                return {"success": True, "data": matches}
+            except (OSError, UnicodeDecodeError):
+                continue
+        return {"success": True, "data": matches}

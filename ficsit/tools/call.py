@@ -22,4 +22,11 @@ def parse_tool_arguments(raw: object) -> tuple[dict | None, dict | None]:
             "error_type": "invalid_arguments",
         }
 
+    for field in ("path", "command", "content", "args", "pattern", "include"):
+        if field in arguments and not isinstance(arguments[field], str):
+            return None, {
+                "success": False,
+                "error": f"Tool argument '{field}' must be a string.",
+                "error_type": "invalid_arguments",
+            }
     return arguments, None

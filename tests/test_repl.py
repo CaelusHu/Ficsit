@@ -149,3 +149,34 @@ def test_natural_status_query_reports_retained_llm_error(capsys):
     assert "task context was retained" not in result["messages"][-1]["content"]
     assert "Connecting..." not in output
     assert client.call_count == 0
+
+
+def test_mode_commands_clear_and_memory_stay_local(monkeypatch, tmp_path, capsys):
+    client = MockLLMClient([ChatResult("Two steps.")])
+    repl = REPL(Controller(client, ToolRegistry(), Guardian()))
+    commands = iter(
+        ["/plan", "/plan add caching", "/clear", "/memory", "/status", "/exit"]
+    )
+    monkeypatch.setattr("builtins.input", lambda _: next(commands))
+    monkeypatch.setattr("ficsit.repl.get_config_dir", lambda: tmp_path)
+
+    repl.run()
+
+    output = capsys.readouterr().out
+    assert "Usage: /plan" in output
+    assert "[plan] Two steps." in output
+    assert "No saved summaries" in output
+    assert "[status] 当前没有可报告的任务记录" in output
+    assert client.call_count == 1
+
+
+def test_single_prompt_outputs_only_response_and_reports_failure(capsys):
+    client = MockLLMClient([ChatResult("Hello.")])
+    repl = REPL(Controller(client, ToolRegistry(), Guardian()))
+    assert repl.run_once("/chat hello") == 0
+    output = capsys.readouterr()
+    assert output.out == "[chat] Hello.\n"
+    assert "Working" in output.err
+
+    repl = REPL(Controller(FailingLLMClient(), ToolRegistry(), Guardian()))
+    assert repl.run_once("/chat hello") == 1

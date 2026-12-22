@@ -36,11 +36,7 @@ class SearchFilesTool(WorkspaceTool):
         if not root.is_dir():
             return {"success": False, "error": f"Not a directory: {root}"}
 
-        matches = []
-        for path in root.glob(pattern):
-            try:
-                resolved = self.resolve_path(path)
-            except WorkspacePathError:
-                continue
-            matches.append(str(resolved.relative_to(root)))
+        matches = [
+            str(path.relative_to(root)) for path in self.search_paths(root, pattern)
+        ]
         return {"success": True, "data": sorted(matches)}

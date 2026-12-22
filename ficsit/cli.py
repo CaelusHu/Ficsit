@@ -5,76 +5,85 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from dotenv import load_dotenv, set_key
+from dotenv import dotenv_values, set_key
 
 from ficsit import __version__
 from ficsit.classifier import FailureClassifier
 from ficsit.config import Config, get_config_dir, load_config, save_config
 from ficsit.controller import Controller
 from ficsit.guardian import Guardian
+from ficsit.llm.errors import LLMError
 from ficsit.llm.openai_client import OpenAIClient
 from ficsit.repl import REPL
-from ficsit.tools import (
-    DeleteFileTool,
-    GrepCodeTool,
-    ListDirTool,
-    ReadFileTool,
-    ReadLinesTool,
-    RunShellTool,
-    RunTestTool,
-    SearchFilesTool,
-    WriteFileTool,
-)
+from ficsit.setup import normalize_key, setup_connection
+from ficsit.tools import default_registry
 from ficsit.tools.registry import ToolRegistry
 from ficsit.validators.lint_validator import LintValidator
 from ficsit.validators.test_validator import TestValidator
 
 
-def ensure_api_key(config_dir: Path) -> str:
-    """Check for API key in project .env or user config .env, prompt user if missing."""
+def load_connection(config_dir: Path) -> tuple[Config, str]:
+    """Resolve runtime settings without saving project overrides to user config."""
+    config = load_config(config_dir)
+    if key := normalize_key(os.environ.get("OPENAI_API_KEY")):
+        return config, key
+
     project_env = Path(".env")
+    if project_env.is_file():
+        # A project endpoint must never receive a key inherited from the user.
+        local = dotenv_values(project_env, interpolate=False)
+        key = normalize_key(local.get("OPENAI_API_KEY"))
+        if "${" in key:
+            if resolved := normalize_key(
+                dotenv_values(project_env).get("OPENAI_API_KEY")
+            ):
+                return config, resolved
+        elif key:
+            if endpoint := local.get("OPENAI_BASE_URL"):
+                config.base_url = endpoint
+            return config, key
+
     user_env = config_dir / ".env"
+    key = dotenv_values(user_env).get("OPENAI_API_KEY") if user_env.is_file() else ""
+    return config, normalize_key(key)
 
-    for env_path in [project_env, user_env]:
-        if env_path.exists():
-            load_dotenv(env_path)
 
-    api_key = os.environ.get("OPENAI_API_KEY", "")
-    if not api_key:
-        print("OpenAI API Key not found.")
-        api_key = getpass.getpass("Enter your OpenAI API Key: ").strip()
-        if not api_key:
-            print("API Key is required.")
-            sys.exit(1)
-        config_dir.mkdir(parents=True, exist_ok=True)
-        set_key(str(user_env), "OPENAI_API_KEY", api_key)
-        print(f"API Key saved to {user_env}")
-        project_gitignore = Path(".gitignore")
-        if not project_gitignore.exists():
-            project_gitignore.write_text(".env\n")
-        else:
-            content = project_gitignore.read_text()
-            if ".env" not in content:
-                project_gitignore.write_text(content + "\n.env\n")
-    return api_key
+def prepare_connection(
+    config_dir: Path, *, base_url: str | None = None, model: str | None = None
+) -> tuple[Config, str]:
+    config, key = load_connection(config_dir)
+    if not key:
+        key = setup_connection(config_dir, config, base_url=base_url, model=model)
+    if model:
+        config.model = model
+    if base_url:
+        config.base_url = base_url
+    return ensure_base_url(config_dir, config), key
 
 
 def ensure_base_url(config_dir: Path, config: Config) -> Config:
-    """Prompt for an OpenAI-compatible proxy URL when one is not configured."""
-    if config.base_url or not sys.stdin.isatty():
+    """Use an explicitly configured endpoint for Qwen and DeepSeek."""
+    if config.base_url:
         return config
 
-    base_url = input("OpenAI-compatible base URL (blank for default OpenAI): ").strip()
+    requires_url = config.model.lower().startswith(("qwen", "deepseek"))
+    base_url = ""
+    if sys.stdin.isatty():
+        hint = "required" if requires_url else "blank for default OpenAI"
+        base_url = input(f"OpenAI-compatible base URL ({hint}): ").strip()
     if base_url:
         config.base_url = base_url
-        save_config(config, config_dir)
+        saved_config = load_config(config_dir)
+        saved_config.base_url = base_url
+        save_config(saved_config, config_dir)
         print(f"Base URL saved to {config_dir / 'config.toml'}")
+    elif requires_url:
+        sys.exit("Set your provider endpoint with 'ficsit config set base_url'.")
     return config
 
 
 def test_connection(config_dir: Path) -> bool:
-    config = load_config(config_dir)
-    api_key = ensure_api_key(config_dir)
+    config, api_key = prepare_connection(config_dir)
     llm = OpenAIClient(
         api_key=api_key,
         model=config.model,
@@ -93,6 +102,8 @@ def build_controller(
     config: Config,
     api_key: str,
     user_confirm: Callable[[str], bool] | None = None,
+    *,
+    registry: ToolRegistry | None = None,
 ) -> Controller:
     workspace_root = Path.cwd().resolve()
     llm = OpenAIClient(
@@ -102,19 +113,8 @@ def build_controller(
         timeout=config.llm_timeout,
     )
 
-    registry = ToolRegistry()
-    for tool_cls in [
-        ReadFileTool,
-        WriteFileTool,
-        DeleteFileTool,
-        RunShellTool,
-        RunTestTool,
-        ListDirTool,
-        SearchFilesTool,
-        GrepCodeTool,
-        ReadLinesTool,
-    ]:
-        registry.register(tool_cls(workspace_root))
+    if registry is None:
+        registry = default_registry(workspace_root)
 
     guardian = Guardian(project_root=str(workspace_root))
     validators = [TestValidator(), LintValidator()]
@@ -138,7 +138,13 @@ def main():
     parser.add_argument(
         "--verbose", "-v", action="store_true", help="Enable verbose output"
     )
-    parser.add_argument("--model", type=str, default=None, help="OpenAI model to use")
+    parser.add_argument("--model", help="Model name for this invocation")
+    parser.add_argument(
+        "--base-url", help="OpenAI-compatible endpoint for this invocation"
+    )
+    parser.add_argument(
+        "-p", "--prompt", help="Run one request and exit, e.g. '/review src/'"
+    )
     subparsers = parser.add_subparsers(dest="command")
 
     config_parser = subparsers.add_parser("config", help="Manage configuration")
@@ -159,14 +165,24 @@ def main():
     config_sub.add_parser("test", help="Test model connectivity")
 
     args = parser.parse_args()
+    if args.prompt is not None:
+        args.prompt = args.prompt.strip()
+        if (
+            args.command
+            or not args.prompt
+            or REPL.process_command(args.prompt) != "user_input"
+        ):
+            parser.error(
+                "Use --prompt with a request, optionally prefixed by a mode such as /plan."
+            )
     config_dir = get_config_dir()
     user_env = config_dir / ".env"
 
     if args.command == "config":
-        config = load_config(config_dir)
         if args.config_action == "set":
+            config = load_config(config_dir)
             if args.key == "key":
-                api_key = getpass.getpass("Enter your OpenAI API Key: ").strip()
+                api_key = getpass.getpass("Enter your model provider API key: ").strip()
                 if not api_key:
                     print("API Key is required.")
                     return
@@ -205,21 +221,16 @@ def main():
             else:
                 print(f"Unknown config key: {args.key}")
         elif args.config_action == "show":
+            config, key = load_connection(config_dir)
             if args.key in ("all", "config"):
-                if user_env.exists():
-                    load_dotenv(user_env)
-                key = os.environ.get("OPENAI_API_KEY", "")
                 print(f"Model: {config.model}")
-                print(f"Base URL: {config.base_url or '[default OpenAI]'}")
+                print(f"Base URL: {config.base_url or '[not set]'}")
                 print(f"LLM timeout: {config.llm_timeout}s")
                 print("API Key: " + ("[set]" if key else "[not set]"))
             elif args.key == "key":
-                if user_env.exists():
-                    load_dotenv(user_env)
-                key = os.environ.get("OPENAI_API_KEY", "")
                 print("API Key: " + ("[set]" if key else "[not set]"))
             elif args.key in ("base_url", "base-url", "url"):
-                print(f"Base URL: {config.base_url or '[default OpenAI]'}")
+                print(f"Base URL: {config.base_url or '[not set]'}")
             elif args.key == "model":
                 print(f"Model: {config.model}")
             elif args.key in ("llm_timeout", "timeout"):
@@ -227,6 +238,7 @@ def main():
             else:
                 print(f"Unknown config key: {args.key}")
         elif args.config_action == "delete":
+            config = load_config(config_dir)
             if args.key == "key":
                 if user_env.exists():
                     content = user_env.read_text()
@@ -254,18 +266,21 @@ def main():
             else:
                 print(f"Unknown config key: {args.key}")
         elif args.config_action == "test":
-            test_connection(config_dir)
+            try:
+                test_connection(config_dir)
+            except LLMError as error:
+                sys.exit(error.user_message)
         return
 
-    config = load_config(config_dir)
+    config, api_key = prepare_connection(
+        config_dir, model=args.model, base_url=args.base_url
+    )
     if args.verbose:
         config.verbose = True
-    if args.model:
-        config.model = args.model
 
-    api_key = ensure_api_key(config_dir)
-    config = ensure_base_url(config_dir, config)
     controller = build_controller(config, api_key)
     repl = REPL(controller, verbose=config.verbose)
     controller.states["execute"].user_confirm = repl._confirm
+    if args.prompt is not None:
+        sys.exit(repl.run_once(args.prompt))
     repl.run()

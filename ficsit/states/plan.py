@@ -12,9 +12,9 @@ class PlanState(State):
         context.setdefault("messages", [])
         system_msg = {
             "role": "system",
-            "content": "You are a coding assistant. Create a step-by-step plan "
-            "for implementing the clarified requirements. "
-            "List the files you will create and the steps you will take.",
+            "content": "You are the planner. Return at most four short steps in "
+            "plain language for the executor to carry out. No tools are available "
+            "during planning. Do not simulate calls, write commands or claim results.",
         }
         requirements = context.get("clarified_requirements", "")
         msgs = self.context_builder.build(
@@ -23,6 +23,9 @@ class PlanState(State):
             f"Plan for: {requirements}",
         )
         result = self.llm.chat(msgs)
-        context["messages"].append({"role": "assistant", "content": result.content})
-        context["plan"] = result.content or ""
+        # The plan is internal state, not a previous assistant/tool exchange.
+        plan = (result.content or "").strip()
+        if result.has_tool_markup():
+            plan = "Inspect the relevant files, implement the request and verify it."
+        context["plan"] = plan
         return "execute"

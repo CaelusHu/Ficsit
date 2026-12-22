@@ -92,11 +92,16 @@ class Guardian:
                     reason=f"Path escapes project root: {path}",
                 )
 
+        pending = GuardResult(intercepted=False)
         for rule in self.rules:
             if rule.matches(action):
-                return GuardResult(
+                match = GuardResult(
                     intercepted=True,
                     intercept=rule.intercept,
                     reason=f"Matched rule: {rule.pattern} (severity={rule.severity})",
                 )
-        return GuardResult(intercepted=False)
+                if rule.intercept == "deny":
+                    return match
+                if not pending.intercepted:
+                    pending = match
+        return pending

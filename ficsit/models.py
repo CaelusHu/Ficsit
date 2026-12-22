@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass, field
 
 
@@ -5,7 +6,7 @@ from dataclasses import dataclass, field
 class ToolCall:
     id: str
     name: str
-    arguments: dict
+    arguments: dict | str
 
 
 @dataclass
@@ -20,7 +21,7 @@ class Message:
 class Action:
     tool_name: str
     arguments: dict
-    raw: str
+    raw: str | dict
 
 
 @dataclass
@@ -63,3 +64,33 @@ class ChatResult:
     content: str | None
     tool_calls: list[ToolCall] | None = None
     usage: dict | None = None
+    reasoning_content: str | None = field(default=None, repr=False)
+
+    def has_tool_markup(self) -> bool:
+        """Identify leaked tool syntax without interpreting it as an action."""
+        text = (self.content or "").replace("｜", "|")
+        return "<||DSML||" in text or "<tool_call>" in text
+
+    def assistant_message(self, *, include_tools: bool = False) -> dict:
+        """Keep provider metadata with its assistant turn for subsequent tool calls."""
+        message = {"role": "assistant", "content": self.content or ""}
+        if self.reasoning_content:
+            message["reasoning_content"] = self.reasoning_content
+        if include_tools and self.tool_calls:
+            message["content"] = self.content
+            message["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": (
+                            call.arguments
+                            if isinstance(call.arguments, str)
+                            else json.dumps(call.arguments, ensure_ascii=False)
+                        ),
+                    },
+                }
+                for call in self.tool_calls
+            ]
+        return message

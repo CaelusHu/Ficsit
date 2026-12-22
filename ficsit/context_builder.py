@@ -2,11 +2,28 @@ import re
 
 from ficsit.prompts import vendor_system_prompt
 
-DISPLAY_TAG_RE = re.compile(r"^\[(?:chat|read|coding|status)\]\s")
+DISPLAY_TAG_RE = re.compile(r"^\[(?:chat|read|review|plan|coding|status)\]\s")
 
 
 class ContextBuilder:
     """Build the model-visible context for one agent-state invocation."""
+
+    def build_route(self, context: dict, prompt: str, user_input: str) -> list[dict]:
+        """Route from recent dialogue, without replaying tool output or internal plans."""
+        recent = []
+        for message in reversed(context.get("messages", [])):
+            role = message.get("role")
+            content = message.get("content")
+            if role not in ("user", "assistant") or not isinstance(content, str):
+                continue
+            if message.get("tool_calls") or content.startswith("[status] "):
+                continue
+            if role == "assistant" and recent and recent[-1]["role"] == "assistant":
+                continue
+            recent.append({"role": role, "content": content[:1500]})
+            if len(recent) == 6:
+                break
+        return self.build({"messages": recent[::-1]}, prompt, user_input)
 
     def build(
         self,
@@ -92,6 +109,8 @@ class ContextBuilder:
         cleaned_history = []
         for message in history:
             cleaned_message = dict(message)
+            if not preserve_tool_protocol:
+                cleaned_message.pop("reasoning_content", None)
             content = cleaned_message.get("content")
             if cleaned_message.get("role") == "assistant" and isinstance(content, str):
                 cleaned_message["content"] = DISPLAY_TAG_RE.sub("", content)

@@ -33,20 +33,39 @@ class ClarifyState(State):
         content = result.content or ""
         if user_input:
             messages.append({"role": "user", "content": user_input})
-        messages.append({"role": "assistant", "content": content})
 
         attempts = context.get("clarify_attempts", 0) + 1
         context["clarify_attempts"] = attempts
 
-        is_clarification = content.strip().upper().startswith("CLARIFY:")
-        if not is_clarification or attempts >= self.max_attempts:
+        is_clarification = (
+            content.strip().upper().startswith("CLARIFY:")
+            and not result.has_tool_markup()
+        )
+        if not is_clarification:
             context["awaiting_clarification"] = False
             context["clarified_requirements"] = (
                 content
                 if content.strip().upper().startswith("UNDERSTOOD:")
+                and not result.has_tool_markup()
                 else context.get("task_request", user_input)
             )
+            if not result.has_tool_markup():
+                messages.append(result.assistant_message())
             return "plan"
+        messages.append(result.assistant_message())
+        if attempts >= self.max_attempts:
+            context["awaiting_clarification"] = False
+            set_lifecycle(
+                context,
+                TurnStatus.LIMIT_REACHED,
+                TaskStatus.FAILED,
+                "clarification_limit_reached",
+            )
+            messages[-1]["content"] = (
+                "Clarification limit reached. Start a new request with the missing details. "
+                + content
+            )
+            return "idle"
         context["awaiting_clarification"] = True
         set_lifecycle(
             context,

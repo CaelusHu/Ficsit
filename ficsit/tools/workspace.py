@@ -1,6 +1,17 @@
+from collections.abc import Iterator
 from pathlib import Path
 
 from ficsit.tools.base import Tool
+
+SEARCH_EXCLUSIONS = {
+    ".bench",
+    ".git",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    "node_modules",
+}
 
 
 class WorkspacePathError(ValueError):
@@ -18,10 +29,35 @@ class WorkspaceTool(Tool):
         try:
             resolved.relative_to(self.workspace_root)
         except ValueError as exc:
-            raise WorkspacePathError(
-                f"Path escapes workspace: {raw_path}"
-            ) from exc
+            raise WorkspacePathError(f"Path escapes workspace: {raw_path}") from exc
         return resolved
+
+    def can_read_content(self, path: Path) -> bool:
+        """Apply the same exclusions to direct reads and recursive searches."""
+        parts = [
+            part.casefold() for part in path.relative_to(self.workspace_root).parts
+        ]
+        if ".git" in parts or ".ssh" in parts:
+            return False
+        name = path.name.casefold()
+        return name == ".env.example" or (
+            name != ".env" and not name.startswith(".env.")
+        )
+
+    def search_paths(self, root: Path, pattern: str) -> Iterator[Path]:
+        """Omit generated trees from broad searches. Explicit roots still work."""
+        recursive = pattern.startswith("**/")
+        for path in root.glob(pattern):
+            if recursive and SEARCH_EXCLUSIONS.intersection(
+                path.relative_to(root).parts
+            ):
+                continue
+            try:
+                resolved = self.resolve_path(path)
+            except WorkspacePathError:
+                continue
+            if resolved.is_relative_to(root):
+                yield resolved
 
     @staticmethod
     def path_error(error: WorkspacePathError) -> dict:

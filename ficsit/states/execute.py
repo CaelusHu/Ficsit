@@ -4,7 +4,7 @@ from collections.abc import Callable
 from ficsit.context_builder import ContextBuilder
 from ficsit.guardian import Guardian
 from ficsit.llm.client import LLMClient
-from ficsit.models import Action
+from ficsit.models import Action, ToolCall
 from ficsit.states.base import State
 from ficsit.tools.call import parse_tool_arguments
 from ficsit.tools.registry import ToolRegistry
@@ -34,15 +34,20 @@ class ExecuteState(State):
             "role": "system",
             "content": (
                 "You are a coding agent. Use the available tools to implement the plan. "
-                "Call one tool at a time. After each tool call, wait for the result. "
+                "Begin with a native function call to inspect the relevant files. "
+                "Only use the provided functions. Never print tool markup or commands "
+                "in place of a function call. After each call, inspect the result. "
                 "The active workspace is the directory where Ficsit was started. Use "
                 "paths relative to that workspace and do not access parent directories. "
-                "When the plan requires creating or changing a file, call the write tool "
-                "before responding. When it requires deleting a file, call delete_file. "
+                "Use write_file for complete files or run_shell for targeted edits to "
+                "large files. When the task requires deletion, call delete_file. "
+                "Run relevant checks after making changes. "
                 "Do not return progress text or claim completion before the required tool."
             ),
         }
-        execution_request = "Execute the active plan." if plan else None
+        execution_request = (
+            "Execute the active plan." if plan else "Implement the request now."
+        )
         msgs = self.context_builder.build(
             context,
             system_msg["content"],
@@ -53,50 +58,42 @@ class ExecuteState(State):
         max_calls = context.get("max_tool_calls", 20)
         call_count = 0
 
+        retry_call = False
         while call_count < max_calls:
-            result = self.llm.chat(msgs, tools=tool_defs)
-            content = result.content
-            tool_calls = result.tool_calls
-
-            if not tool_calls:
+            if retry_call and tool_defs:
+                result = self.llm.retry_tool_call(msgs, tool_defs)
+                retry_call = False
+            else:
+                result = self.llm.chat(msgs, tools=tool_defs)
+            assistant_msg = result.assistant_message(include_tools=True)
+            if not result.tool_calls:
                 reminder = self._next_tool_reminder(context)
+                markup = result.has_tool_markup()
+                if markup:
+                    if context.get("tool_markup_retry_sent"):
+                        context["agent_error"] = (
+                            "Model returned tool markup instead of a native call."
+                        )
+                        return "report"
+                    context["tool_markup_retry_sent"] = True
+                    reminder = reminder or (
+                        "Use a native function call now. Do not print tool markup."
+                    )
                 if reminder:
-                    assistant_msg = {"role": "assistant", "content": content}
-                    reminder_msg = {
-                        "role": "user",
-                        "content": reminder,
-                    }
-                    msgs.extend([assistant_msg, reminder_msg])
-                    context["messages"].append(assistant_msg)
+                    # A text-only attempt is not evidence of an action. Replaying
+                    # it can cause the model to copy the same pseudo-call.
+                    retry_call = not context.get("tool_executed") or markup
+                    msgs.append({"role": "user", "content": reminder})
                     continue
-                context["messages"].append({"role": "assistant", "content": content})
+                context["messages"].append(assistant_msg)
                 return "verify"
 
-            assistant_msg = {
-                "role": "assistant",
-                "content": content,
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.name,
-                            "arguments": (
-                                tc.arguments
-                                if isinstance(tc.arguments, str)
-                                else json.dumps(tc.arguments)
-                            ),
-                        },
-                    }
-                    for tc in tool_calls
-                ],
-            }
             msgs.append(assistant_msg)
             context["messages"].append(assistant_msg)
-
-            for tc in tool_calls:
-                limit_reached = call_count >= max_calls
-                if limit_reached:
+            for tc in result.tool_calls:
+                if context.get("guardian_denied"):
+                    tool_result = {"success": False, "error": "Stopped by Guardian."}
+                elif call_count >= max_calls:
                     tool_result = {
                         "success": False,
                         "error": "Tool call limit reached before this call could run.",
@@ -104,66 +101,46 @@ class ExecuteState(State):
                     }
                 else:
                     call_count += 1
-                    args, tool_result = parse_tool_arguments(tc.arguments)
-
-                    if tool_result is None:
-                        action = Action(
-                            tool_name=tc.name,
-                            arguments=args,
-                            raw=tc.arguments,
-                        )
-                        guard_result = self.guardian.check(action)
-
-                        if guard_result.intercepted:
-                            if guard_result.intercept == "ask":
-                                approved = self.user_confirm(
-                                    f"Guardian: {guard_result.reason}\nAllow this action? (y/n): "
-                                )
-                                if approved:
-                                    tool_result = self.registry.execute(tc.name, args)
-                                    self._record_tool_execution(
-                                        context, tc.name, tool_result, args
-                                    )
-                                else:
-                                    tool_result = f"[GUARDIAN] Action rejected by user: {guard_result.reason}"
-                            else:
-                                tool_result = (
-                                    f"[GUARDIAN] Action blocked: {guard_result.reason}"
-                                )
-                                context["guardian_denied"] = True
-                            context["guardian_events"] = context.get(
-                                "guardian_events", []
-                            ) + [
-                                {
-                                    "action": tc.name,
-                                    "reason": guard_result.reason,
-                                    "intercept": guard_result.intercept,
-                                }
-                            ]
-                        else:
-                            tool_result = self.registry.execute(tc.name, args)
-                            self._record_tool_execution(
-                                context, tc.name, tool_result, args
-                            )
+                    tool_result = self._execute_tool(context, tc)
 
                 tool_msg = {
                     "role": "tool",
                     "tool_call_id": tc.id,
-                    "content": (
-                        json.dumps(tool_result)
-                        if isinstance(tool_result, dict)
-                        else str(tool_result)
-                    ),
+                    "content": json.dumps(tool_result, ensure_ascii=False),
                 }
                 msgs.append(tool_msg)
                 context["messages"].append(tool_msg)
 
-            if call_count >= max_calls:
-                context["max_tool_calls_reached"] = True
-                return "report"
+            if context.get("guardian_denied"):
+                return "verify"
 
         context["max_tool_calls_reached"] = True
         return "report"
+
+    def _execute_tool(self, context: dict, call: ToolCall) -> dict:
+        args, error = parse_tool_arguments(call.arguments)
+        if error:
+            return error
+        guard = self.guardian.check(Action(call.name, args, raw=call.arguments))
+        if guard.intercepted:
+            approved = guard.intercept == "ask" and self.user_confirm(
+                f"Guardian: {guard.reason}\nAllow {call.name}? (y/n): "
+            )
+            context.setdefault("guardian_events", []).append(
+                {
+                    "action": call.name,
+                    "reason": guard.reason,
+                    "intercept": guard.intercept,
+                    "approved": approved,
+                }
+            )
+            if not approved:
+                context["guardian_denied"] = True
+                return {"success": False, "error": f"Guardian blocked: {guard.reason}"}
+
+        result = self.registry.execute(call.name, args)
+        self._record_tool_execution(context, call.name, result, args)
+        return result
 
     @staticmethod
     def _next_tool_reminder(context: dict) -> str | None:
@@ -198,18 +175,23 @@ class ExecuteState(State):
         context: dict, name: str, result: dict, args: dict
     ) -> None:
         context["tool_executed"] = True
-        context["executed_tools"] = context.get("executed_tools", []) + [name]
+        context.setdefault("executed_tools", []).append(name)
 
         if result.get("success"):
-            context["successful_tools"] = context.get("successful_tools", []) + [name]
+            context.setdefault("successful_tools", []).append(name)
+            if name in {"write_file", "delete_file"}:
+                # A previous successful check cannot validate a subsequent edit.
+                for key in (
+                    "artifact",
+                    "test_ran",
+                    "test_command",
+                    "simple_test_reminder_sent",
+                ):
+                    context.pop(key, None)
             if name == "write_file" and args.get("path"):
-                context["written_files"] = context.get("written_files", []) + [
-                    args["path"]
-                ]
+                context.setdefault("written_files", []).append(args["path"])
             if name == "delete_file" and args.get("path"):
-                context["deleted_files"] = context.get("deleted_files", []) + [
-                    args["path"]
-                ]
+                context.setdefault("deleted_files", []).append(args["path"])
 
         result_data = result.get("data", {})
         if name == "run_test" and isinstance(result_data, dict):

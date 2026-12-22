@@ -36,8 +36,10 @@ class SummarizeState(State):
         result = self.llm.chat(
             self.context_builder.build(context, system_prompt, summary_request)
         )
-        content = result.content or "Task completed."
-        messages.append({"role": "assistant", "content": content})
+        response = result.assistant_message()
+        if not response["content"]:
+            response["content"] = validation_status
+        messages.append(response)
 
         if context.get("max_retries_exhausted"):
             turn_status = TurnStatus.FAILED

@@ -25,6 +25,9 @@ class StatusState(State):
             f"状态：{context.get('task_status', '未知')}",
         ]
 
+        if source := context.get("route_source"):
+            lines.append(f"路由来源：{source}")
+
         stop_reason = context.get("stop_reason")
         if stop_reason:
             lines.append(f"结束原因：{stop_reason}")

@@ -30,6 +30,8 @@ class ReadFileTool(WorkspaceTool):
             path = self.resolve_path(args["path"])
         except WorkspacePathError as error:
             return self.path_error(error)
+        if not self.can_read_content(path):
+            return {"success": False, "error": "Protected file."}
         if not path.exists():
             return {"success": False, "error": f"File not found: {path}"}
         if not path.is_file():

@@ -32,9 +32,34 @@ class OpenAIClient(LLMClient):
         self._status_callback = callback
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> ChatResult:
+        return self._request(messages, tools)
+
+    def retry_tool_call(self, messages: list[dict], tools: list[dict]) -> ChatResult:
+        return self._request(messages, tools, require_tool=True)
+
+    def _request(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None,
+        *,
+        require_tool: bool = False,
+    ) -> ChatResult:
         kwargs = {"model": self.model, "messages": messages}
         if tools:
             kwargs["tools"] = tools
+            # DeepSeek rejects forced calls in thinking mode. A non-thinking
+            # tool call also cannot be replayed in a thinking-mode request.
+            host = self.client.base_url.host
+            if host == "api.deepseek.com" and (
+                require_tool
+                or any(
+                    m.get("tool_calls") and not m.get("reasoning_content")
+                    for m in messages
+                )
+            ):
+                kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+            if require_tool and host in {"api.deepseek.com", "api.openai.com"}:
+                kwargs["tool_choice"] = "required"
         self._notify("connecting")
 
         try:
@@ -45,6 +70,7 @@ class OpenAIClient(LLMClient):
 
     def _collect_stream(self, stream) -> ChatResult:
         content_parts: list[str] = []
+        reasoning_parts: list[str] = []
         tool_call_parts: dict[int, dict] = {}
         thinking_reported = False
 
@@ -55,7 +81,14 @@ class OpenAIClient(LLMClient):
 
             if not chunk.choices:
                 continue
+            if getattr(chunk.choices[0], "finish_reason", None) in {
+                "length",
+                "content_filter",
+            }:
+                raise LLMRequestError()
             delta = chunk.choices[0].delta
+            if reasoning := getattr(delta, "reasoning_content", None):
+                reasoning_parts.append(reasoning)
             if delta.content:
                 content_parts.append(delta.content)
 
@@ -85,9 +118,13 @@ class OpenAIClient(LLMClient):
             for index, collected in sorted(tool_call_parts.items())
             if collected["name"]
         ]
+        content = "".join(content_parts)
+        if not tool_calls and not content.strip():
+            raise LLMRequestError()
         return ChatResult(
-            content="".join(content_parts) or None,
+            content=content or None,
             tool_calls=tool_calls or None,
+            reasoning_content="".join(reasoning_parts) or None,
         )
 
     def _notify(self, event: str) -> None:

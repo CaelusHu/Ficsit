@@ -15,6 +15,8 @@ class VerifyState(State):
         self.max_retries = max_retries
 
     def run(self, context: dict) -> str:
+        if context.get("guardian_denied"):
+            return "report"
         if not context.get("tool_executed"):
             if context.get("intent") == "coding":
                 context["task_incomplete"] = True

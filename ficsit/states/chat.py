@@ -20,10 +20,21 @@ class ChatState(State):
             ),
         }
         user_input = context.get("user_input", "")
-        msgs = self.context_builder.build(context, system_msg["content"], user_input)
-        result = self.llm.chat(msgs)
+        reply = context.pop("route_reply", None)
+        if reply:
+            response = {"role": "assistant", "content": reply}
+        else:
+            prompt = system_msg["content"]
+            if context.get("route_source") in {
+                "llm_fallback_low_confidence",
+                "read_only_limit",
+            }:
+                prompt += " If the request could require action, ask for clarification."
+            msgs = self.context_builder.build(context, prompt, user_input)
+            result = self.llm.chat(msgs)
+            response = result.assistant_message()
         messages.append({"role": "user", "content": user_input})
-        messages.append({"role": "assistant", "content": result.content or ""})
+        messages.append(response)
         set_lifecycle(
             context,
             TurnStatus.ANSWERED,

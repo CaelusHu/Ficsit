@@ -35,8 +35,8 @@ class MemoryManager:
             try:
                 with open(p) as f:
                     data = json.load(f)
-                if data.get("project") == project:
+                if isinstance(data, dict) and data.get("project") == project:
                     sessions.append(MemorySummary(**data))
-            except (json.JSONDecodeError, KeyError):
+            except (OSError, ValueError, TypeError):
                 continue
         return sessions

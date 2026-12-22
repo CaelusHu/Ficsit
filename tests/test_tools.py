@@ -184,3 +184,33 @@ def test_read_file_not_found_inside_workspace(tmp_path):
 
     assert result["success"] is False
     assert "not found" in result["error"].lower()
+
+
+def test_read_tools_skip_protected_files_and_resolved_aliases(tmp_path):
+    private = tmp_path / ".env.local"
+    private.write_text("private text")
+    (tmp_path / "alias").symlink_to(private)
+    (tmp_path / ".env.example").write_text("example text")
+
+    assert not ReadFileTool(tmp_path).execute({"path": "alias"})["success"]
+    assert not ReadLinesTool(tmp_path).execute(
+        {"path": private.name, "start": 1, "end": 1}
+    )["success"]
+    result = GrepCodeTool(tmp_path).execute({"pattern": "text"})
+    assert result["data"] == [".env.example:1: example text"]
+
+
+def test_broad_searches_exclude_virtualenv_but_explicit_roots_work(tmp_path):
+    cache = tmp_path / ".bench"
+    cache.mkdir()
+    (cache / "fixture.py").write_text("example")
+    env = tmp_path / ".venv"
+    env.mkdir()
+    (env / "vendor.py").write_text("example")
+    (tmp_path / "main.py").write_text("example")
+    search = SearchFilesTool(tmp_path)
+    assert search.execute({"pattern": "**/*.py"})["data"] == ["main.py"]
+    explicit = search.execute({"pattern": "**/*.py", "path": ".venv"})
+    assert explicit["data"] == ["vendor.py"]
+    matches = GrepCodeTool(tmp_path).execute({"pattern": "example"})
+    assert matches["data"] == ["main.py:1: example"]
